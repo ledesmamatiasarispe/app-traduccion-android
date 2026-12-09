@@ -1,0 +1,41 @@
+# Traductor de pantalla (overlay en tiempo real)
+
+Lee el texto de otra app con OCR y pone la traducción encima de cada bloque.
+Todo pasa en el teléfono (ML Kit): después de bajar cada idioma la primera vez, funciona sin internet.
+
+## Cómo se usa
+1. Elegí qué letras hay en pantalla (latinas, o japonés/chino/coreano + latinas) y a qué idioma
+   traducir. El idioma de cada bloque de texto se detecta solo, así que una pantalla con inglés y
+   japonés a la vez se traduce entera. Cada idioma nuevo se baja solo la primera vez que aparece.
+2. Elegí qué vas a compartir:
+   - **Una sola app** (Android 14 o más, recomendado): en el aviso del sistema dejá "Una sola app"
+     y tocá la app a traducir. No parpadea.
+   - **Toda la pantalla**: sirve en Android 11 a 13 y para pasar de una app a otra. La traducción
+     se esconde un instante cada vez que la pantalla cambia, para leer el texto original de abajo.
+3. Opcional: "Leer las traducciones en voz alta" lee solo lo nuevo que aparece, de arriba hacia abajo.
+4. Tocá "Iniciar traducción". La primera vez pide "Mostrar sobre otras apps" y notificaciones.
+5. Para frenar: "Detener" en la notificación, o volvé a la app y tocá "Detener traducción".
+
+## Cosas a saber
+- Android esconde las traducciones encima de Ajustes y de pantallas de seguridad: es a propósito.
+- La caja de traducción deja ver un poco el texto original de fondo: Android 12+ no permite una capa
+  más opaca sin bloquear los toques a la app de abajo.
+- Solo se vuelve a leer la pantalla cuando cambia de verdad (se compara cada cuadro con el
+  anterior), y si un texto se lee casi igual en el mismo lugar se deja la traducción anterior.
+- Frases que el traductor devuelve sin traducir (pasa con títulos cortos) se reintentan entre
+  comillas y en minúsculas.
+
+## Ajustes rápidos (ScreenTranslateService.kt)
+- `INTERVALO_MS`: cada cuánto se analiza la pantalla (800 ms).
+- `ESCALA`: 1.0 = mejor OCR, 0.5 = más rápido y menos batería.
+
+## Archivos
+- `MainActivity.kt`: pantalla de inicio, permisos y descarga del idioma.
+- `ScreenTranslateService.kt`: captura, bucle, overlay, voz y notificación.
+- `OcrTranslator.kt`: OCR + detección de idioma + traducción (con caché).
+- `OverlayView.kt`: dibuja las traducciones encima de cada bloque.
+- `Idiomas.kt`: lista de idiomas.
+
+## Compilar
+`JAVA_HOME=/opt/android-studio/jbr ./gradlew assembleRelease` → `app/build/outputs/apk/release/app-release.apk`
+(solo ARM; para probar en el emulador x86 agregá `-Pemulador`).
