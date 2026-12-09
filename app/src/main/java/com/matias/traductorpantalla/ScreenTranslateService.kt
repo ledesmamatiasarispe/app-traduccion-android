@@ -92,17 +92,24 @@ class ScreenTranslateService : Service() {
     private var actuales: List<ItemTraducido> = emptyList()
     private var firmaRef: ByteArray? = null
     private var ultimaCaptura: Bitmap? = null
+    private var visibleCompartida = true
+    private val limpiarSiOculta = Runnable {
+        if (!visibleCompartida) {
+            actuales = emptyList()
+            leidos = emptySet()
+            firmaRef = null
+            overlay?.mostrar(emptyList(), 1f / ESCALA)
+        }
+    }
     private var revisar = false
 
     private val callbackProyeccion = object : MediaProjection.Callback() {
         // Android 14+, modo "una sola app": la app compartida se fue a segundo plano o volvió.
         override fun onCapturedContentVisibilityChanged(isVisible: Boolean) {
-            if (!isVisible) {
-                actuales = emptyList()
-                leidos = emptySet()
-                overlay?.mostrar(emptyList(), 1f / ESCALA)
-            }
-            firmaRef = null
+            visibleCompartida = isVisible
+            handler.removeCallbacks(limpiarSiOculta)
+            // Se espera un poco: avisos sueltos de un instante no deben borrar las traducciones.
+            if (!isVisible) handler.postDelayed(limpiarSiOculta, 500)
         }
 
         override fun onStop() {
@@ -218,8 +225,7 @@ class ScreenTranslateService : Service() {
 
         val leidosOcr = motor.procesar(captura)
         // Lo que cae en la barra de estado (hora, íconos) no se traduce.
-        val nuevos = estabilizar(leidosOcr.filter { it.caja.centerY() > barra })
-        val items = nuevos + conservarPerdidos(nuevos, anterior, captura)
+        val items = combinar(estabilizar(leidosOcr.filter { it.caja.centerY() > barra }), anterior, captura)
 
         if (captura !== anterior) {
             anterior?.recycle()
@@ -283,14 +289,25 @@ class ScreenTranslateService : Service() {
     }
 
     /**
-     * El OCR a veces se saltea un texto en una lectura y lo encuentra en la siguiente: eso hacía
-     * aparecer y desaparecer el recuadro. Si esa parte de la pantalla no cambió, se deja la traducción.
+     * La regla para que nada "parpadee": una traducción que ya está en pantalla solo se cambia si
+     * la imagen debajo de ella cambió. El OCR a veces se saltea un texto, o junta dos renglones
+     * que en la lectura anterior separó: si los píxeles son los mismos, se deja lo que había.
      */
-    private fun conservarPerdidos(nuevos: List<ItemTraducido>, antes: Bitmap?, ahora: Bitmap): List<ItemTraducido> {
-        if (antes == null || antes.isRecycled || antes.width != ahora.width || antes.height != ahora.height) return emptyList()
-        return actuales.filter { v ->
-            nuevos.none { Rect.intersects(it.caja, v.caja) } && regionIgual(antes, ahora, v.caja)
+    private fun combinar(nuevos: List<ItemTraducido>, antes: Bitmap?, ahora: Bitmap): List<ItemTraducido> {
+        if (antes == null || antes.isRecycled || antes.width != ahora.width || antes.height != ahora.height) return nuevos
+        val quietos = actuales.filter { regionIgual(antes, ahora, it.caja) }
+        if (quietos.isEmpty()) return nuevos
+        // De lo leído ahora, solo entra lo que cae mayormente fuera de las zonas quietas.
+        val agregados = nuevos.filter { n ->
+            if (quietos.any { it == n }) return@filter false
+            val area = n.caja.width().toLong() * n.caja.height()
+            val tapado = quietos.sumOf { q ->
+                val r = Rect()
+                if (r.setIntersect(q.caja, n.caja)) r.width().toLong() * r.height() else 0L
+            }
+            area > 0 && tapado * 2 < area
         }
+        return quietos + agregados
     }
 
     private fun regionIgual(a: Bitmap, b: Bitmap, caja: Rect): Boolean {
@@ -524,6 +541,7 @@ class ScreenTranslateService : Service() {
 
     override fun onDestroy() {
         activo = false
+        handler.removeCallbacks(limpiarSiOculta)
         bucle?.cancel()
         scope.cancel()
         pantallaVirtual?.release()
