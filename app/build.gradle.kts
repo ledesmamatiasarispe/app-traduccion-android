@@ -19,8 +19,8 @@ android {
         applicationId = "com.matias.traductorpantalla"
         minSdk = 30          // Android 11+
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.3"
         // Solo procesadores de teléfono (ARM): saca las versiones x86 del emulador y achica el APK.
         // (compilar con -Pemulador para incluir x86_64 y probar en el emulador)
         if (!project.hasProperty("emulador")) ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }

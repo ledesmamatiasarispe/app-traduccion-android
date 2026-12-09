@@ -52,6 +52,7 @@ class ScreenTranslateService : Service() {
         const val ESCALA = 1.0f
         /** Cuánto se espera a que la pantalla se redibuje sin el overlay. */
         private const val ESPERA_REDIBUJO_MS = 100L
+        private const val MARGEN_OCULTO_NS = 34_000_000L
 
         const val EXTRA_CODIGO = "codigo"
         const val EXTRA_DATOS = "datos"
@@ -204,52 +205,114 @@ class ScreenTranslateService : Service() {
         }
         revisar = false
 
-        val captura: Bitmap?
-        if (pantallaCompleta && ov.tieneItems()) {
-            // La captura incluye nuestro propio overlay: lo escondemos solo el instante de la
-            // captura para leer el texto original que está debajo.
+        val conOverlay = pantallaCompleta && ov.tieneItems()
+        val captura: Bitmap? = if (conOverlay) {
             cuadro?.close()
-            ov.visibility = View.INVISIBLE
-            delay(ESPERA_REDIBUJO_MS)
-            var limpio = reader.acquireLatestImage()
-            var intentos = 0
-            while (limpio == null && intentos++ < 4) {
-                delay(50)
-                limpio = reader.acquireLatestImage()
-            }
-            captura = limpio?.use { aBitmap(it) }
-            ov.visibility = View.VISIBLE
+            capturaLimpia(ov, reader)
         } else {
             // Sin cuadro nuevo (revisión pedida con la pantalla quieta): se reusa la última captura.
-            captura = cuadro?.use { aBitmap(it) } ?: ultimaCaptura
+            cuadro?.use { aBitmap(it) } ?: ultimaCaptura
         }
         if (captura == null) return
-        if (captura !== ultimaCaptura) {
-            ultimaCaptura?.recycle()
-            ultimaCaptura = captura
-        }
+        val anterior = ultimaCaptura
 
         val leidosOcr = motor.procesar(captura)
         // Lo que cae en la barra de estado (hora, íconos) no se traduce.
-        val items = estabilizar(leidosOcr.filter { it.caja.centerY() > barra })
+        val nuevos = estabilizar(leidosOcr.filter { it.caja.centerY() > barra })
+        val items = nuevos + conservarPerdidos(nuevos, anterior, captura)
+
+        if (captura !== anterior) {
+            anterior?.recycle()
+            ultimaCaptura = captura
+        }
+
+        if (conOverlay) {
+            // ¿Cambió la pantalla mientras se procesaba? (el overlay ya estaba repuesto, así que
+            // la pantalla tiene que verse igual que antes de esconderlo)
+            reader.acquireLatestImage()?.use {
+                if (!parecidas(firmaRef, firma(it, barra))) revisar = true
+            }
+        }
 
         if (items != actuales) {
-            if (pantallaCompleta && items.map { it.original }.toSet() != actuales.map { it.original }.toSet()) {
-                // Mientras se procesaba, la pantalla pudo cambiar y ese cambio se mezcla con el
-                // redibujo propio de abajo: se mira una vez más para confirmar.
-                revisar = true
-            }
             actuales = items
             ov.mostrar(items, 1f / ESCALA)
             leerEnVoz(items)
+            if (pantallaCompleta) {
+                // El cuadro que generamos al redibujar el overlay pasa a ser la referencia;
+                // si no, el próximo ciclo creería que la pantalla cambió.
+                esperarCuadro(reader, ESPERA_REDIBUJO_MS)?.use { firmaRef = firma(it, barra) }
+            }
         }
+    }
 
-        if (pantallaCompleta) {
-            // El cuadro que generamos al mostrar/esconder el overlay pasa a ser la referencia;
-            // si no, el próximo ciclo creería que la pantalla cambió.
-            delay(ESPERA_REDIBUJO_MS)
-            reader.acquireLatestImage()?.use { firmaRef = firma(it, barra) }
+    /**
+     * Esconde el overlay lo mínimo posible: hasta que llega el primer cuadro armado DESPUÉS de
+     * esconderlo. Se decide por la hora de cada cuadro (no por cómo se ve: si la pantalla cambia
+     * todo el tiempo, un cuadro viejo con el overlay también "se ve distinto").
+     */
+    private suspend fun capturaLimpia(ov: OverlayView, reader: ImageReader): Bitmap? {
+        reader.acquireLatestImage()?.close()
+        ov.visibility = View.INVISIBLE
+        // El cambio llega a la pantalla en el refresco siguiente o el otro: margen de dos refrescos.
+        val desde = System.nanoTime() + MARGEN_OCULTO_NS
+        var elegido: Image? = null
+        val limite = System.currentTimeMillis() + 300
+        while (elegido == null && System.currentTimeMillis() < limite) {
+            delay(8)
+            val c = reader.acquireLatestImage() ?: continue
+            if (c.timestamp >= desde) elegido = c else c.close()
         }
+        val bmp = elegido?.use { aBitmap(it) }
+        ov.visibility = View.VISIBLE
+        return bmp
+    }
+
+    private suspend fun esperarCuadro(reader: ImageReader, maxMs: Long): Image? {
+        val limite = System.currentTimeMillis() + maxMs
+        while (System.currentTimeMillis() < limite) {
+            delay(10)
+            reader.acquireLatestImage()?.let { primero ->
+                // Dejar que termine de asentarse y quedarse con el último.
+                delay(30)
+                val ultimo = reader.acquireLatestImage()
+                return if (ultimo != null) { primero.close(); ultimo } else primero
+            }
+        }
+        return null
+    }
+
+    /**
+     * El OCR a veces se saltea un texto en una lectura y lo encuentra en la siguiente: eso hacía
+     * aparecer y desaparecer el recuadro. Si esa parte de la pantalla no cambió, se deja la traducción.
+     */
+    private fun conservarPerdidos(nuevos: List<ItemTraducido>, antes: Bitmap?, ahora: Bitmap): List<ItemTraducido> {
+        if (antes == null || antes.isRecycled || antes.width != ahora.width || antes.height != ahora.height) return emptyList()
+        return actuales.filter { v ->
+            nuevos.none { Rect.intersects(it.caja, v.caja) } && regionIgual(antes, ahora, v.caja)
+        }
+    }
+
+    private fun regionIgual(a: Bitmap, b: Bitmap, caja: Rect): Boolean {
+        val r = Rect(caja)
+        if (!r.intersect(0, 0, a.width, a.height)) return false
+        var total = 0
+        var distintos = 0
+        var y = r.top
+        while (y < r.bottom) {
+            var x = r.left
+            while (x < r.right) {
+                val p = a.getPixel(x, y)
+                val q = b.getPixel(x, y)
+                val d = abs(((p shr 16) and 255) - ((q shr 16) and 255)) +
+                    abs(((p shr 8) and 255) - ((q shr 8) and 255)) + abs((p and 255) - (q and 255))
+                if (d > 90) distintos++
+                total++
+                x += 4
+            }
+            y += 4
+        }
+        return total > 0 && distintos * 50 <= total   // hasta 2 % de puntos distintos
     }
 
     private fun alturaBarra() = (wm.currentWindowMetrics.windowInsets
