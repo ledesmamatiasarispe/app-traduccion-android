@@ -34,6 +34,10 @@ Pensado para manga, manhwa y manhua (japonés, coreano y chino):
 - Vuelve a leer cada globo recortado y agrandado, que el OCR acierta mucho más.
 - Saca el furigana (los kana chiquitos al costado de los kanji): lo detecta letra por letra, lo tapa
   con el color del globo y relee, así no ensucia la frase ni confunde los kanji.
+- Si un globo sale dudoso (tipografías raras, letras gigantes con zoom), lo relee a otros tamaños y
+  con trazos más gruesos, y se queda con la lectura más confiable.
+- Lee las columnas en orden (derecha a izquierda y, en cada columna, de arriba abajo) y saca
+  trazos sueltos del dibujo leídos como "1" o "l".
 - Descarta capturas en las que todavía se ven nuestras traducciones. Si se eligió "una sola app"
   pero se compartió toda la pantalla, pasa solo al modo pantalla completa.
 - Traduciendo por internet ya no hace falta bajar los idiomas antes de empezar: el traductor sin

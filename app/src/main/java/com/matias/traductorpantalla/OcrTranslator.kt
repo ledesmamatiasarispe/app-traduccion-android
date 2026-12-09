@@ -139,11 +139,21 @@ class OcrTranslator(
                 // En modo cómic, letras sueltas dudosas suelen ser partes del dibujo.
                 .filterNot { comic && it.texto.trim().length <= 1 && it.confianza < 0.5f }
             if (renglones.isEmpty()) null else Grupo(renglones, Rect(caja))
+        }.flatMap { g ->
+            // El OCR a veces mete en un mismo bloque texto de tamaños muy distintos (un globo y
+            // un cartel de la interfaz): en modo cómic separarlos y que el agrupado decida.
+            val t = g.renglones.map { minOf(it.caja.width(), it.caja.height()) }
+            if (comic && g.renglones.size > 1 && t.max() > t.min() * 2.5f)
+                g.renglones.map { Grupo(listOf(it), Rect(it.caja)) }
+            else listOf(g)
         }
         if (comic) {
-            grupos = sinGruposFurigana(agrupar(grupos))
+            val juntos = agrupar(grupos)
+            grupos = sinGruposFurigana(juntos)
+            // Furigana ya reconocido: se tapa en los recortes para que no ensucie la relectura.
+            val tapar = juntos.filter { g -> grupos.none { it === g } }.map { it.caja }
             // Releer cada globo de a uno (el OCR ya usa varios núcleos por dentro).
-            grupos = grupos.map { releer(captura, it) }
+            grupos = grupos.map { releer(captura, it, tapar) }
         }
         return coroutineScope {
             grupos.map { async { traducirGrupo(it) } }.awaitAll().filterNotNull()
@@ -209,26 +219,67 @@ class OcrTranslator(
      * Vuelve a leer un globo recortado y agrandado: con letra grande el OCR se equivoca mucho
      * menos (los kanji chicos de un manga en la pantalla del teléfono le cuestan).
      */
-    private suspend fun releer(captura: Bitmap, g: Grupo): Grupo {
+    private suspend fun releer(captura: Bitmap, g: Grupo, tapar: List<Rect> = emptyList()): Grupo {
         val tam = tamLetra(g.renglones)
         if (tam <= 0) return g
-        val escala = (96f / tam).coerceIn(1f, 3f)
         val pad = (tam * 0.7f).toInt() + 6
         val r = Rect(g.caja).apply { inset(-pad, -pad) }
         if (!r.intersect(0, 0, captura.width, captura.height) || r.width() < 8 || r.height() < 8) return g
         val recorte = Bitmap.createBitmap(captura, r.left, r.top, r.width(), r.height())
-        val grande = if (escala > 1.05f)
-            Bitmap.createScaledBitmap(recorte, (r.width() * escala).toInt(), (r.height() * escala).toInt(), true)
-        else recorte
-        var tapada: Bitmap? = null
-        return try {
-            val res = reconocedor.process(InputImage.fromBitmap(grande, 0)).await()
-            var nuevos = res.textBlocks.flatMap { it.lines }
-                .mapNotNull { renglonDe(it, r.left, r.top, escala) }
+            .copy(Bitmap.Config.ARGB_8888, true)
+        val enRecorte = tapar.filter { Rect.intersects(it, r) }
+        if (enRecorte.isNotEmpty()) {
+            val lienzo = Canvas(recorte)
+            val pintura = Paint()
+            for (t in enRecorte) {
+                val m = maxOf(3, minOf(t.width(), t.height()) / 4)
+                val c = Rect(t.left - r.left - m, t.top - r.top - m, t.right - r.left + m, t.bottom - r.top + m)
+                pintura.color = colorFondo(recorte, c)
+                lienzo.drawRect(c, pintura)
+            }
+        }
+        // Letras chicas se agrandan; letras enormes (globos con zoom) se achican: el OCR anda mejor
+        // con letras medianas y, si son gigantes, ve cada trazo como una letra aparte.
+        var escala = (96f / tam).coerceIn(0.4f, 3f)
+        suspend fun leer(e: Float, grosor: Int = 0): Pair<Bitmap, List<Renglon>> {
+            var img = if (kotlin.math.abs(e - 1f) > 0.05f)
+                Bitmap.createScaledBitmap(recorte, maxOf(8, (r.width() * e).toInt()), maxOf(8, (r.height() * e).toInt()), true)
+            else recorte
+            if (grosor > 0) {
+                val g2 = engrosar(img, grosor)
+                if (img !== recorte) img.recycle()
+                img = g2
+            }
+            val rs = reconocedor.process(InputImage.fromBitmap(img, 0)).await().textBlocks.flatMap { it.lines }
+                .mapNotNull { renglonDe(it, r.left, r.top, e) }
                 .filterNot { it.texto.trim().length <= 1 && it.confianza < 0.5f }
+            return img to rs
+        }
+        var tapada: Bitmap? = null
+        var grande: Bitmap = recorte
+        return try {
+            var (img, nuevos) = leer(escala)
+            grande = img
+            // Lectura dudosa (tipografías raras, letras gigantes o borrosas): probar otros tamaños
+            // y trazos más gruesos, y quedarse con la lectura en la que el OCR confía más.
+            if (confianzaMedia(nuevos) < 0.6f) {
+                val chica = (48f / tam).coerceIn(0.2f, 3f)
+                val variantes = listOf(chica to 0, chica to 1, chica to 2, (64f / tam).coerceIn(0.2f, 3f) to 2)
+                for ((e, k) in variantes) {
+                    val (img2, otros) = leer(e, k)
+                    if (otros.isNotEmpty() && confianzaMedia(otros) > confianzaMedia(nuevos) + 0.03f) {
+                        if (grande !== recorte) grande.recycle()
+                        grande = img2; nuevos = otros; escala = e
+                    } else if (img2 !== recorte) img2.recycle()
+                    if (confianzaMedia(nuevos) >= 0.75f) break
+                }
+            }
             // Japonés con furigana: pintarlo del color del fondo y leer otra vez. Así el OCR ve
             // los kanji limpios (el furigana pegado le hace confundir un kanji con otro).
-            val furigana = if (modo == TranslateLanguage.JAPANESE) letrasFurigana(nuevos, esVertical(nuevos)) else emptySet()
+            val cjkLeidas = nuevos.sumOf { n -> n.letras.count { Idiomas.tieneCjk(it.texto) } }
+            val furigana = if (modo == TranslateLanguage.JAPANESE && confianzaMedia(nuevos) >= 0.5f)
+                letrasFurigana(nuevos, esVertical(nuevos)).takeIf { it.size * 2 <= cjkLeidas } ?: emptySet()
+            else emptySet()
             if (furigana.isNotEmpty()) {
                 val t = grande.copy(Bitmap.Config.ARGB_8888, true)
                 tapada = t
@@ -262,8 +313,20 @@ class OcrTranslator(
         } finally {
             tapada?.recycle()
             if (grande !== recorte) grande.recycle()
+            recorte.recycle()
             if (recorte !== captura) recorte.recycle()
         }
+    }
+
+    /** Engrosa los trazos oscuros (filtro de mínimo de radio k). */
+    private fun engrosar(b: Bitmap, k: Int): Bitmap {
+        val w = b.width; val h = b.height
+        val px = IntArray(w * h); b.getPixels(px, 0, w, 0, 0, w, h)
+        val lum = IntArray(w * h) { val c = px[it]; ((c shr 16 and 255) + (c shr 8 and 255) + (c and 255)) / 3 }
+        val tmp = IntArray(w * h); val out = IntArray(w * h)
+        for (y in 0 until h) for (x in 0 until w) { var m = 255; for (d in -k..k) { val xx = x + d; if (xx in 0 until w) m = minOf(m, lum[y * w + xx]) }; tmp[y * w + x] = m }
+        for (y in 0 until h) for (x in 0 until w) { var m = 255; for (d in -k..k) { val yy = y + d; if (yy in 0 until h) m = minOf(m, tmp[yy * w + x]) }; out[y * w + x] = (0xFF shl 24) or (m shl 16) or (m shl 8) or m }
+        return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
     }
 
     /** Color típico alrededor de una caja (el fondo del globo), para tapar algo sin que se note. */
@@ -281,15 +344,48 @@ class OcrTranslator(
      * Arma la frase de un grupo: ordena los renglones (columnas verticales de derecha a izquierda,
      * como se lee un manga) y saca el furigana (las letritas de lectura al costado de los kanji).
      */
-    private fun armarTexto(renglones: List<Renglon>): String {
+    private fun armarTexto(todos: List<Renglon>): String {
+        // En un globo en japonés, chino o coreano, un pedacito suelto de letras latinas o números
+        // (1 o 2 caracteres, sin signos) suele ser un trazo del dibujo leído como "1" o "l".
+        val cjk = todos.sumOf { r -> r.texto.count { Idiomas.tieneCjk(it.toString()) } }
+        val renglones = if (comic && cjk >= 4) todos.filterNot { r ->
+            val t = r.texto.trim()
+            t.length <= 2 && t.any { it.isLetterOrDigit() } && t.none { Idiomas.tieneCjk(it.toString()) }
+        }.ifEmpty { todos }.map { r ->
+            // Un trazo vertical del dibujo pegado al principio o al final de una columna ("1ござ…").
+            val t = r.texto.replace(Regex("^[1lI|](?=[\\u3041-\\u3062\\u3064-\\u3096])"), "")
+                .replace(Regex("(?<=[\\u3041-\\u3096])[1lI|]$"), "")
+            if (t == r.texto) r else Renglon(t, r.caja, r.confianza, r.letras.filter { l -> l.texto !in setOf("1", "l", "I", "|") })
+        } else todos
         val vertical = esVertical(renglones)
         var usar = renglones
         if (modo == TranslateLanguage.JAPANESE || Idiomas.tieneKana(renglones.joinToString("") { it.texto })) {
             usar = sinFurigana(renglones, vertical)
         }
-        val ordenados = if (vertical) usar.sortedByDescending { it.caja.centerX() }
-        else usar.sortedWith(compareBy({ it.caja.top }, { it.caja.left }))
+        val ordenados = ordenar(usar, vertical)
         return unirRenglones(ordenados.map { it.texto })
+    }
+
+    /**
+     * Orden de lectura. Vertical: columnas de derecha a izquierda y, dentro de cada columna
+     * (pedazos que se superponen en horizontal, como un "!?" leído aparte), de arriba abajo.
+     * Horizontal: renglones de arriba abajo y, dentro de cada renglón, de izquierda a derecha.
+     */
+    private fun ordenar(rs: List<Renglon>, vertical: Boolean): List<Renglon> {
+        fun ini(c: Rect) = if (vertical) c.left else c.top
+        fun fin(c: Rect) = if (vertical) c.right else c.bottom
+        val grupos = mutableListOf<MutableList<Renglon>>()
+        val base = if (vertical) rs.sortedByDescending { it.caja.centerX() } else rs.sortedBy { it.caja.centerY() }
+        for (r in base) {
+            val g = grupos.firstOrNull { g ->
+                g.any { o ->
+                    val sol = minOf(fin(o.caja), fin(r.caja)) - maxOf(ini(o.caja), ini(r.caja))
+                    sol * 2 > minOf(fin(o.caja) - ini(o.caja), fin(r.caja) - ini(r.caja))
+                }
+            }
+            if (g != null) g += r else grupos += mutableListOf(r)
+        }
+        return grupos.flatMap { g -> if (vertical) g.sortedBy { it.caja.top } else g.sortedBy { it.caja.left } }
     }
 
     private fun esVertical(renglones: List<Renglon>): Boolean {
@@ -332,6 +428,10 @@ class OcrTranslator(
     private fun sinFurigana(renglones: List<Renglon>, vertical: Boolean): List<Renglon> {
         val quitar = letrasFurigana(renglones, vertical)
         if (quitar.isEmpty()) return renglones
+        // Si la lectura es dudosa las cajas de las letras no son confiables; y el furigana nunca
+        // es más que el texto principal: en esos casos no tocar nada.
+        val cjk = renglones.sumOf { r -> r.letras.count { Idiomas.tieneCjk(it.texto) } }
+        if (confianzaMedia(renglones) < 0.5f || quitar.size * 2 > cjk) return renglones
         return renglones.mapNotNull { r ->
             if (r.letras.none { it in quitar }) return@mapNotNull r
             val quedan = r.letras.filterNot { it in quitar }
