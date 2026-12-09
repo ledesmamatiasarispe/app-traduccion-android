@@ -39,3 +39,13 @@ Todo pasa en el teléfono (ML Kit): después de bajar cada idioma la primera vez
 ## Compilar
 `JAVA_HOME=/opt/android-studio/jbr ./gradlew assembleRelease` → `app/build/outputs/apk/release/app-release.apk`
 (solo ARM; para probar en el emulador x86 agregá `-Pemulador`).
+
+## Actualizaciones automáticas
+La app revisa al abrirse (como mucho una vez por hora, y nunca mientras traduce) el archivo
+`version.json` de la rama `actualizaciones` de este repositorio. Si hay una versión más nueva,
+baja el APK y se instala sola. La primera vez Android pide confirmación y el permiso
+"instalar apps desconocidas" (botón "Permitir actualizaciones automáticas").
+
+Para publicar una versión: subir `versionCode` y `versionName` en `app/build.gradle.kts` y correr
+`scripts/publicar.sh`. Firma con la clave permanente de `~/.android-keys/traductorpantalla.properties`
+(si se pierde, los teléfonos no aceptan más actualizaciones y hay que desinstalar e instalar de nuevo).
