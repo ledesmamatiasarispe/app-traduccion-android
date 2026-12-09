@@ -29,12 +29,14 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import androidx.core.content.IntentCompat
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import kotlin.math.abs
 
@@ -52,7 +54,7 @@ class ScreenTranslateService : Service() {
         const val ESCALA = 1.0f
         /** Cuánto se espera a que la pantalla se redibuje sin el overlay. */
         private const val ESPERA_REDIBUJO_MS = 100L
-        private const val MARGEN_OCULTO_NS = 34_000_000L
+        private const val MARGEN_OCULTO_NS = 8_000_000L
 
         const val EXTRA_CODIGO = "codigo"
         const val EXTRA_DATOS = "datos"
@@ -61,6 +63,7 @@ class ScreenTranslateService : Service() {
         const val EXTRA_PANTALLA_COMPLETA = "pantalla_completa"
         const val EXTRA_VOZ = "voz"
         const val EXTRA_INTERNET = "internet"
+        const val EXTRA_COMIC = "comic"
         const val ACCION_DETENER = "com.matias.traductorpantalla.DETENER"
 
         private const val CANAL = "traduccion"
@@ -94,6 +97,7 @@ class ScreenTranslateService : Service() {
     private var firmaRef: ByteArray? = null
     private var ultimaCaptura: Bitmap? = null
     private var visibleCompartida = true
+    private var reintentos = 0
     private val limpiarSiOculta = Runnable {
         if (!visibleCompartida) {
             actuales = emptyList()
@@ -162,7 +166,8 @@ class ScreenTranslateService : Service() {
         if (intent.getBooleanExtra(EXTRA_VOZ, false)) iniciarVoz()
 
         val porInternet = intent.getBooleanExtra(EXTRA_INTERNET, true)
-        val motor = OcrTranslator(origen, destino, scope, porInternet) { idioma, ok ->
+        val comic = intent.getBooleanExtra(EXTRA_COMIC, false)
+        val motor = OcrTranslator(origen, destino, scope, porInternet, comic) { idioma, ok ->
             val nombre = Idiomas.nombre(idioma)
             when (ok) {
                 null -> actualizarNotificacion("Bajando el idioma $nombre… (solo la primera vez)")
@@ -202,6 +207,14 @@ class ScreenTranslateService : Service() {
         // ¿Cambió algo de verdad? Llegan cuadros nuevos por cualquier redibujo (un cursor,
         // una animación mínima, nuestro propio overlay), así que se compara con el anterior.
         val cuadro = reader.acquireLatestImage()
+        // Si en la app se eligió "una sola app" pero en el aviso del sistema se compartió toda la
+        // pantalla, la captura incluye nuestros recuadros: pasar solos al modo pantalla completa.
+        if (!pantallaCompleta && cuadro != null && actuales.isNotEmpty() && seVeOverlay(cuadro)) {
+            cuadro.close()
+            pantallaCompleta = true
+            revisar = true
+            return
+        }
         var hayCambio = revisar
         if (cuadro != null) {
             val f = firma(cuadro, barra)
@@ -227,7 +240,15 @@ class ScreenTranslateService : Service() {
 
         val leidosOcr = motor.procesar(captura)
         // Lo que cae en la barra de estado (hora, íconos) no se traduce.
-        val items = combinar(estabilizar(leidosOcr.filter { it.caja.centerY() > barra }), anterior, captura)
+        val visibles = leidosOcr.filter { it.caja.centerY() > barra }
+        if (conOverlay && contaminado(visibles)) {
+            // La captura salió con nuestras traducciones: descartarla y volver a mirar.
+            if (captura !== anterior) captura.recycle()
+            revisar = reintentos++ < 2
+            return
+        }
+        reintentos = 0
+        val items = combinar(estabilizar(visibles), anterior, captura)
 
         if (captura !== anterior) {
             anterior?.recycle()
@@ -256,25 +277,80 @@ class ScreenTranslateService : Service() {
 
     /**
      * Esconde el overlay lo mínimo posible: hasta que llega el primer cuadro armado DESPUÉS de
-     * esconderlo. Se decide por la hora de cada cuadro (no por cómo se ve: si la pantalla cambia
-     * todo el tiempo, un cuadro viejo con el overlay también "se ve distinto").
+     * que Android confirmó que el overlay vacío ya se entregó a la pantalla. Se decide por la hora
+     * de cada cuadro (no por cómo se ve: si la pantalla cambia sola, un cuadro viejo con el overlay
+     * también "se ve distinto").
      */
     private suspend fun capturaLimpia(ov: OverlayView, reader: ImageReader): Bitmap? {
         reader.acquireLatestImage()?.close()
-        ov.visibility = View.INVISIBLE
-        // El cambio llega a la pantalla en el refresco siguiente o el otro: margen de dos refrescos.
-        val desde = System.nanoTime() + MARGEN_OCULTO_NS
+        val entregado = CompletableDeferred<Long>()
+        ov.viewTreeObserver.registerFrameCommitCallback { entregado.complete(System.nanoTime()) }
+        ov.oculto = true
+        val desde = (withTimeoutOrNull(250) { entregado.await() } ?: System.nanoTime()) + MARGEN_OCULTO_NS
         var elegido: Image? = null
         val limite = System.currentTimeMillis() + 300
         while (elegido == null && System.currentTimeMillis() < limite) {
             delay(8)
             val c = reader.acquireLatestImage() ?: continue
-            if (c.timestamp >= desde) elegido = c else c.close()
+            if (c.timestamp >= desde && !seVeOverlay(c)) elegido = c else c.close()
         }
         val bmp = elegido?.use { aBitmap(it) }
-        ov.visibility = View.VISIBLE
+        ov.oculto = false
         return bmp
     }
+
+    /**
+     * ¿El cuadro todavía muestra nuestros recuadros? Se miran puntos dentro de cada recuadro: con el
+     * overlay son casi negros (fondo del recuadro). Si en la última captura limpia esos mismos puntos
+     * NO eran oscuros, el cuadro es viejo. (Si el fondo real es oscuro, no se puede saber: se acepta.)
+     */
+    private fun seVeOverlay(img: Image): Boolean {
+        val limpia = ultimaCaptura?.takeIf { !it.isRecycled && it.width == img.width && it.height == img.height }
+            ?: return false
+        val plano = img.planes[0]
+        val buf = plano.buffer
+        var oscurosAhora = 0
+        var oscurosAntes = 0
+        var total = 0
+        for (item in actuales) {
+            val c = item.caja
+            // Una grilla de puntos en el borde interno del recuadro (donde no hay letras).
+            val puntos = listOf(
+                c.left + 2 to c.top + 2, c.right - 3 to c.top + 2, c.left + 2 to c.bottom - 3,
+                c.right - 3 to c.bottom - 3, c.centerX() to c.top + 1, c.centerX() to c.bottom - 2,
+            )
+            for ((x, y) in puntos) {
+                if (x !in 0 until img.width || y !in 0 until img.height) continue
+                val o = y * plano.rowStride + x * plano.pixelStride
+                val r = buf.get(o).toInt() and 255
+                val g = buf.get(o + 1).toInt() and 255
+                val b = buf.get(o + 2).toInt() and 255
+                val antes = limpia.getPixel(x, y)
+                total++
+                if (r < 75 && g < 75 && b < 80) oscurosAhora++
+                if (android.graphics.Color.red(antes) < 75 && android.graphics.Color.green(antes) < 75 &&
+                    android.graphics.Color.blue(antes) < 80) oscurosAntes++
+            }
+        }
+        if (total < 4) return false
+        return oscurosAhora * 10 >= total * 8 && oscurosAntes * 2 < total
+    }
+
+    /**
+     * Última defensa contra leernos a nosotros mismos: si lo "leído" está hecho de las mismas
+     * palabras que nuestras traducciones en pantalla, esa captura tenía el overlay.
+     */
+    private fun contaminado(items: List<ItemTraducido>): Boolean {
+        val propias = actuales.flatMap { palabras(it.texto) }.toSet()
+        if (propias.isEmpty()) return false
+        return items.any { item ->
+            val p = palabras(item.original)
+            p.size >= 2 && p.count { it in propias } * 10 >= p.size * 6
+        }
+    }
+
+    private fun palabras(s: String) =
+        s.lowercase().split(Regex("[^\\p{L}]+")).filter { it.length >= 3 && it.none { c -> Idiomas.tieneCjk(c.toString()) } }
 
     private suspend fun esperarCuadro(reader: ImageReader, maxMs: Long): Image? {
         val limite = System.currentTimeMillis() + maxMs

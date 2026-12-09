@@ -31,6 +31,13 @@ class OverlayView(context: Context) : View(context) {
     }
 
     fun tieneItems() = items.isNotEmpty()
+
+    /** Para capturar la pantalla sin las traducciones: la ventana queda, pero no dibuja nada. */
+    var oculto = false
+        set(v) {
+            field = v
+            invalidate()
+        }
     private val texto = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
 
     fun mostrar(nuevos: List<ItemTraducido>, escala: Float) {
@@ -41,6 +48,7 @@ class OverlayView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        if (oculto) return
         // Por si la ventana del overlay no arranca exactamente en (0,0) de la pantalla.
         getLocationOnScreen(pos)
         val margen = 4 * densidad

@@ -27,6 +27,18 @@ internet después de bajar cada idioma la primera vez.
 - Frases que el traductor devuelve sin traducir (pasa con títulos cortos) se reintentan entre
   comillas y en minúsculas.
 
+## Modo cómic / manga (activado por defecto)
+
+Pensado para manga, manhwa y manhua (japonés, coreano y chino):
+- Junta los renglones de cada globo en una sola frase (también texto vertical, leído de derecha a izquierda).
+- Vuelve a leer cada globo recortado y agrandado, que el OCR acierta mucho más.
+- Saca el furigana (los kana chiquitos al costado de los kanji): lo detecta letra por letra, lo tapa
+  con el color del globo y relee, así no ensucia la frase ni confunde los kanji.
+- Descarta capturas en las que todavía se ven nuestras traducciones. Si se eligió "una sola app"
+  pero se compartió toda la pantalla, pasa solo al modo pantalla completa.
+- Traduciendo por internet ya no hace falta bajar los idiomas antes de empezar: el traductor sin
+  conexión se baja de fondo y solo con Wi-Fi.
+
 ## Ajustes rápidos (ScreenTranslateService.kt)
 - `INTERVALO_MS`: cada cuánto se analiza la pantalla (800 ms).
 - `ESCALA`: 1.0 = mejor OCR, 0.5 = más rápido y menos batería.

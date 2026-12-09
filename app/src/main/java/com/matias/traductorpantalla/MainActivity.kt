@@ -42,6 +42,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var rbPantalla: RadioButton
     private lateinit var cbVoz: CheckBox
     private lateinit var cbInternet: CheckBox
+    private lateinit var cbComic: CheckBox
     private lateinit var boton: Button
     private lateinit var estado: TextView
     private lateinit var btnPermiso: Button
@@ -70,6 +71,7 @@ class MainActivity : ComponentActivity() {
             .putExtra(ScreenTranslateService.EXTRA_PANTALLA_COMPLETA, rbPantalla.isChecked)
             .putExtra(ScreenTranslateService.EXTRA_VOZ, cbVoz.isChecked)
             .putExtra(ScreenTranslateService.EXTRA_INTERNET, cbInternet.isChecked)
+            .putExtra(ScreenTranslateService.EXTRA_COMIC, cbComic.isChecked)
         ContextCompat.startForegroundService(this, servicio)
         mostrarEstado("Traducción en marcha. Para frenarla usá \"Detener\" en la notificación o volvé acá.")
         boton.text = "Detener traducción"
@@ -183,6 +185,12 @@ class MainActivity : ComponentActivity() {
             textSize = 16f
         }
         col.addView(cbInternet)
+        cbComic = CheckBox(this).apply {
+            text = "Modo cómic / manga: junta cada globo, lo lee agrandado, entiende texto vertical " +
+                "y saca el furigana. Un poco más lento."
+            textSize = 16f
+        }
+        col.addView(cbComic)
 
         boton = Button(this).apply {
             text = "Iniciar traducción"
@@ -227,6 +235,7 @@ class MainActivity : ComponentActivity() {
         (if (completa) rbPantalla else rbUnaApp).isChecked = true
         cbVoz.isChecked = prefs.getBoolean("voz", false)
         cbInternet.isChecked = prefs.getBoolean("internet", true)
+        cbComic.isChecked = prefs.getBoolean("comic", true)
 
         return ScrollView(this).apply {
             fitsSystemWindows = true
@@ -244,6 +253,7 @@ class MainActivity : ComponentActivity() {
             .putBoolean("pantalla_completa", rbPantalla.isChecked)
             .putBoolean("voz", cbVoz.isChecked)
             .putBoolean("internet", cbInternet.isChecked)
+            .putBoolean("comic", cbComic.isChecked)
             .apply()
 
         if (!Settings.canDrawOverlays(this)) {
@@ -262,13 +272,16 @@ class MainActivity : ComponentActivity() {
 
         boton.isEnabled = false
         lifecycleScope.launch {
-            // Se bajan de entrada el inglés y el idioma asiático elegido; cualquier otro idioma
-            // se baja solo cuando aparece en pantalla.
-            val idiomas = listOfNotNull(
+            // Traduciendo por internet no hace falta bajar nada para empezar (el traductor sin
+            // conexión se baja después, solo con Wi-Fi). Sin internet, se bajan de entrada el inglés
+            // y el idioma asiático elegido; cualquier otro se baja cuando aparece en pantalla.
+            val idiomas = if (cbInternet.isChecked) emptyList() else listOfNotNull(
                 com.google.mlkit.nl.translate.TranslateLanguage.ENGLISH,
                 origen().takeIf { it != Idiomas.LATINO },
             ).filter { it != destino() }
-            mostrarEstado("Preparando los idiomas. La primera vez se bajan (unos 30 MB cada uno)…")
+            if (idiomas.isNotEmpty()) {
+                mostrarEstado("Preparando los idiomas. La primera vez se bajan (unos 30 MB cada uno)…")
+            }
             var listo = true
             for (idioma in idiomas) listo = listo && descargarModelo(idioma, destino())
             boton.isEnabled = true
