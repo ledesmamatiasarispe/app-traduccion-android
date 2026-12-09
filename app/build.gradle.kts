@@ -19,11 +19,12 @@ android {
         applicationId = "com.matias.traductorpantalla"
         minSdk = 30          // Android 11+
         targetSdk = 36
-        versionCode = 5
-        versionName = "1.4"
-        // Solo procesadores de teléfono (ARM): saca las versiones x86 del emulador y achica el APK.
+        versionCode = 6
+        versionName = "1.5"
+        // Solo teléfonos de 64 bits (todos los de los últimos años): saca las versiones de 32 bits
+        // y las x86 del emulador, para que el APK baje rápido.
         // (compilar con -Pemulador para incluir x86_64 y probar en el emulador)
-        if (!project.hasProperty("emulador")) ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+        if (!project.hasProperty("emulador")) ndk { abiFilters += listOf("arm64-v8a") }
     }
     signingConfigs {
         create("permanente") {
@@ -41,6 +42,9 @@ android {
             signingConfig = signingConfigs.getByName(if (firma.isNotEmpty()) "permanente" else "debug")
         }
     }
+    // Librerías nativas comprimidas dentro del APK: la descarga pesa mucho menos
+    // (Android las descomprime al instalar).
+    packaging { jniLibs { useLegacyPackaging = true } }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

@@ -38,7 +38,7 @@ Todo pasa en el teléfono (ML Kit): después de bajar cada idioma la primera vez
 
 ## Compilar
 `JAVA_HOME=/opt/android-studio/jbr ./gradlew assembleRelease` → `app/build/outputs/apk/release/app-release.apk`
-(solo ARM; para probar en el emulador x86 agregá `-Pemulador`).
+(solo ARM de 64 bits, librerías comprimidas: unos 25 MB; para probar en el emulador x86 agregá `-Pemulador`).
 
 ## Actualizaciones automáticas
 La app revisa al abrirse (como mucho una vez por hora, y nunca mientras traduce) el archivo
