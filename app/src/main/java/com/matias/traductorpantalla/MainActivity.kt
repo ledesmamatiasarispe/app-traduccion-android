@@ -41,6 +41,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var rbUnaApp: RadioButton
     private lateinit var rbPantalla: RadioButton
     private lateinit var cbVoz: CheckBox
+    private lateinit var cbInternet: CheckBox
     private lateinit var boton: Button
     private lateinit var estado: TextView
     private lateinit var btnPermiso: Button
@@ -68,6 +69,7 @@ class MainActivity : ComponentActivity() {
             .putExtra(ScreenTranslateService.EXTRA_DESTINO, destino())
             .putExtra(ScreenTranslateService.EXTRA_PANTALLA_COMPLETA, rbPantalla.isChecked)
             .putExtra(ScreenTranslateService.EXTRA_VOZ, cbVoz.isChecked)
+            .putExtra(ScreenTranslateService.EXTRA_INTERNET, cbInternet.isChecked)
         ContextCompat.startForegroundService(this, servicio)
         mostrarEstado("Traducción en marcha. Para frenarla usá \"Detener\" en la notificación o volvé acá.")
         boton.text = "Detener traducción"
@@ -176,6 +178,11 @@ class MainActivity : ComponentActivity() {
             textSize = 16f
         }
         col.addView(cbVoz.also { it.setPadding(0, (12 * dp).toInt(), 0, 0) })
+        cbInternet = CheckBox(this).apply {
+            text = "Traducir por internet con Google Translate (mucho mejor). Sin conexión usa el traductor del teléfono."
+            textSize = 16f
+        }
+        col.addView(cbInternet)
 
         boton = Button(this).apply {
             text = "Iniciar traducción"
@@ -219,6 +226,7 @@ class MainActivity : ComponentActivity() {
         val completa = !soportaUnaApp || prefs.getBoolean("pantalla_completa", false)
         (if (completa) rbPantalla else rbUnaApp).isChecked = true
         cbVoz.isChecked = prefs.getBoolean("voz", false)
+        cbInternet.isChecked = prefs.getBoolean("internet", true)
 
         return ScrollView(this).apply {
             fitsSystemWindows = true
@@ -235,6 +243,7 @@ class MainActivity : ComponentActivity() {
             .putString("destino", destino())
             .putBoolean("pantalla_completa", rbPantalla.isChecked)
             .putBoolean("voz", cbVoz.isChecked)
+            .putBoolean("internet", cbInternet.isChecked)
             .apply()
 
         if (!Settings.canDrawOverlays(this)) {

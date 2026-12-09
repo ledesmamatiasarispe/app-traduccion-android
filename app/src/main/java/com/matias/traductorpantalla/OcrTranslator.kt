@@ -40,6 +40,8 @@ class OcrTranslator(
     private val modo: String,
     private val destino: String,
     private val scope: CoroutineScope,
+    /** Traducir por internet con Google (mejor calidad); sin conexión se usa ML Kit. */
+    porInternet: Boolean = true,
     /** Avisa cuando empieza (null) o termina (true/false) la descarga de un idioma. */
     private val alDescargar: (idioma: String, ok: Boolean?) -> Unit = { _, _ -> },
 ) : Closeable {
@@ -55,6 +57,7 @@ class OcrTranslator(
         LanguageIdentificationOptions.Builder().setConfidenceThreshold(0.4f).build()
     )
 
+    private val online = if (porInternet) TraductorOnline(destino) else null
     private val traductores = HashMap<String, Translator>()
     private val listos = HashSet<String>()
     private val descargando = HashSet<String>()
@@ -96,9 +99,7 @@ class OcrTranslator(
 
     private suspend fun traducirBloque(bloque: Text.TextBlock): ItemTraducido? {
         val caja = bloque.boundingBox ?: return null
-        val crudo = bloque.lines.joinToString("\n") { it.text }
-        val separador = if (Idiomas.tieneCjk(crudo)) "" else " "
-        val original = bloque.lines.joinToString(separador) { it.text }.trim()
+        val original = unirRenglones(bloque.lines.map { it.text })
         // Números, horas, símbolos sueltos: no hay nada que traducir.
         if (original.count { it.isLetter() } < 2) return null
 
@@ -110,6 +111,12 @@ class OcrTranslator(
         if (idioma == destino) {
             cacheTraduccion[original] = ""
             return null
+        }
+        // Primero por internet (mucho mejor); si no hay conexión, el traductor del teléfono.
+        online?.traducir(original)?.let { t ->
+            val util = if (mismoTexto(t, original)) "" else t
+            cacheTraduccion[original] = util
+            return if (util.isEmpty()) null else ItemTraducido(caja, util, original)
         }
         if (idioma !in listos) {
             descargarEnSegundoPlano(idioma)
@@ -136,6 +143,26 @@ class OcrTranslator(
         val util = if (mismoTexto(traducido, original)) "" else traducido
         cacheTraduccion[original] = util
         return if (util.isEmpty()) null else ItemTraducido(caja, util, original)
+    }
+
+    /**
+     * Junta los renglones de un bloque en una sola frase: sin espacio en japonés/chino, y
+     * uniendo palabras cortadas con guion al final del renglón ("transla-" + "tion").
+     */
+    private fun unirRenglones(renglones: List<String>): String {
+        val sb = StringBuilder()
+        for (r in renglones.map { it.trim() }.filter { it.isNotEmpty() }) {
+            when {
+                sb.isEmpty() -> sb.append(r)
+                Idiomas.tieneCjk(r) -> sb.append(r)
+                sb.length >= 2 && sb.last() == '-' && sb[sb.length - 2].isLetter() && r.first().isLowerCase() -> {
+                    sb.setLength(sb.length - 1)
+                    sb.append(r)
+                }
+                else -> sb.append(' ').append(r)
+            }
+        }
+        return sb.toString()
     }
 
     private fun mismoTexto(a: String, b: String) =

@@ -60,6 +60,7 @@ class ScreenTranslateService : Service() {
         const val EXTRA_DESTINO = "destino"
         const val EXTRA_PANTALLA_COMPLETA = "pantalla_completa"
         const val EXTRA_VOZ = "voz"
+        const val EXTRA_INTERNET = "internet"
         const val ACCION_DETENER = "com.matias.traductorpantalla.DETENER"
 
         private const val CANAL = "traduccion"
@@ -160,7 +161,8 @@ class ScreenTranslateService : Service() {
         iniciarCaptura()
         if (intent.getBooleanExtra(EXTRA_VOZ, false)) iniciarVoz()
 
-        val motor = OcrTranslator(origen, destino, scope) { idioma, ok ->
+        val porInternet = intent.getBooleanExtra(EXTRA_INTERNET, true)
+        val motor = OcrTranslator(origen, destino, scope, porInternet) { idioma, ok ->
             val nombre = Idiomas.nombre(idioma)
             when (ok) {
                 null -> actualizarNotificacion("Bajando el idioma $nombre… (solo la primera vez)")

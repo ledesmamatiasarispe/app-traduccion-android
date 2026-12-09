@@ -1,7 +1,9 @@
 # Traductor de pantalla (overlay en tiempo real)
 
 Lee el texto de otra app con OCR y pone la traducción encima de cada bloque.
-Todo pasa en el teléfono (ML Kit): después de bajar cada idioma la primera vez, funciona sin internet.
+Traduce por internet con Google Translate (servicio gratuito no oficial, mucho mejor calidad); sin
+conexión, o si se desactiva la casilla, usa el traductor del teléfono (ML Kit), que funciona sin
+internet después de bajar cada idioma la primera vez.
 
 ## Cómo se usa
 1. Elegí qué letras hay en pantalla (latinas, o japonés/chino/coreano + latinas) y a qué idioma
@@ -33,6 +35,8 @@ Todo pasa en el teléfono (ML Kit): después de bajar cada idioma la primera vez
 - `MainActivity.kt`: pantalla de inicio, permisos y descarga del idioma.
 - `ScreenTranslateService.kt`: captura, bucle, overlay, voz y notificación.
 - `OcrTranslator.kt`: OCR + detección de idioma + traducción (con caché).
+- `TraductorOnline.kt`: traducción por internet con Google Translate.
+- `Updater.kt`: actualizaciones automáticas.
 - `OverlayView.kt`: dibuja las traducciones encima de cada bloque.
 - `Idiomas.kt`: lista de idiomas.
 

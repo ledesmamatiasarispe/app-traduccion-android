@@ -19,8 +19,8 @@ android {
         applicationId = "com.matias.traductorpantalla"
         minSdk = 30          // Android 11+
         targetSdk = 36
-        versionCode = 6
-        versionName = "1.5"
+        versionCode = 7
+        versionName = "1.6"
         // Solo teléfonos de 64 bits (todos los de los últimos años): saca las versiones de 32 bits
         // y las x86 del emulador, para que el APK baje rápido.
         // (compilar con -Pemulador para incluir x86_64 y probar en el emulador)
